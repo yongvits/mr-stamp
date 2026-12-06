@@ -27,13 +27,18 @@
 [data-mode="ar"]:not(.needs-camera-tap) #start { display:none }
 [data-mode="ar"] #guide #start { margin-top:.55rem }
 
-/* Each logo follows its own marker; capture controls stay tappable above it. */
-.mr-site-logo[hidden] { display:none }
+
+/* The row is a flat rectangle projected onto each marker's plane. */
+.mr-link-plane[hidden] { display:none }
+.mr-link-plane {
+ position:fixed; left:0; top:0; width:126px; height:48px; z-index:4;
+ display:flex; justify-content:space-between; transform-origin:0 0;
+ pointer-events:none; backface-visibility:hidden;
+}
 .mr-site-logo {
- position:fixed; left:0; top:0; z-index:4; display:block;
- width:46px; height:46px; border-radius:50%; background:#08090a;
+ display:block; width:48px; height:48px; border-radius:50%;
  overflow:hidden; pointer-events:auto; touch-action:manipulation;
- -webkit-tap-highlight-color:transparent; box-shadow:0 1px 5px #0006;
+ -webkit-tap-highlight-color:transparent;
 }
 .mr-site-logo img { display:block; width:100%; height:100%; object-fit:cover; pointer-events:none }
 .mr-site-logo:focus-visible { outline:2px solid white; outline-offset:2px }
