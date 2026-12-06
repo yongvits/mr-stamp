@@ -76,21 +76,36 @@ function choose(id){
 function stableCorners(s, corners, time, confidence) {
  if(corners?.length!==4||corners.some(p=>!Number.isFinite(p.x+p.y)))return null;
  const copy=()=>corners.map(p=>({...p}));
- if(!s.quad||time-s.quadTime>320){s.quad=copy();s.quadRaw=copy();s.quadTime=time;return s.quad;}
- const dt=Math.max(.016,Math.min(.12,(time-s.quadTime)/1000));
+ if(!s.quad||time-s.quadTime>410){s.quad=copy();s.quadRaw=copy();s.quadTime=time;return s.quad;}
+ const dt=Math.max(.016,Math.min(.14,(time-s.quadTime)/1000));
  const span=Math.max(12,Math.sqrt(Math.abs(corners.reduce((sum,p,i)=>{
   const q=corners[(i+1)%4];return sum+p.x*q.y-p.y*q.x;
  },0))/2));
- const delta=corners.map((p,i)=>[p.x-s.quadRaw[i].x,p.y-s.quadRaw[i].y]);
- const mags=delta.map(([x,y])=>Math.hypot(x,y)/span).sort((a,b)=>a-b);
- // A single corner can jump on a round logo while the other three hold.
- if(mags[3]>.075&&mags[3]>3.2*Math.max(.006,mags[2]))return null;
- const deltaCenter=Math.hypot(...[0,1].map(axis=>delta.reduce((a,v)=>a+v[axis],0)/4))/span;
- const move=Math.min(1,Math.max(0,(Math.max(deltaCenter,(mags[1]+mags[2])*.45)-.018)/.052));
- const tau=(.139+.042*(1-confidence))*(1-move)+.026*move;
- const alpha=1-Math.exp(-dt/tau);
- s.quad=s.quad.map((p,i)=>({x:p.x+(corners[i].x-p.x)*alpha,y:p.y+(corners[i].y-p.y)*alpha}));
+ const center=q=>q.reduce((a,p)=>({x:a.x+p.x/4,y:a.y+p.y/4}),{x:0,y:0});
+ const raw=center(corners), prev=center(s.quadRaw), out=center(s.quad);
+ const dx=raw.x-prev.x,dy=raw.y-prev.y;
+ const deltas=corners.map((p,i)=>Math.hypot(p.x-s.quadRaw[i].x,p.y-s.quadRaw[i].y)/span).sort((a,b)=>a-b);
+ if(deltas[3]>.075&&deltas[3]>3.2*Math.max(.006,deltas[2]))return null;
+ const bend=corners.map((p,i)=>Math.hypot(p.x-s.quadRaw[i].x-dx,p.y-s.quadRaw[i].y-dy)/span).sort((a,b)=>a-b);
+ const mix=v=>Math.min(1,Math.max(0,v));
+ const travel=Math.hypot(dx,dy)/span;
+ const coherence=travel/Math.max(.001,deltas.reduce((a,b)=>a+b,0)/4);
+ const centerMove=mix((travel-.015)/.045)*mix((coherence-.47)/.37);
+ const shapeMotion=mix(((bend[1]+bend[2])*.5-.020)/.049);
+ const q=mix(confidence);
+ const pull=(slow,fast,motion)=>1-Math.exp(-dt/(slow*(1-motion)+fast*motion));
+ const shift=pull(.185+.09*(1-q),.022,centerMove);
+ const form=pull(.255+.10*(1-q),.046,shapeMotion);
+ const nx=out.x+(raw.x-out.x)*shift,ny=out.y+(raw.y-out.y)*shift;
+ const next=s.quad.map((p,i)=>({
+  x:nx+(p.x-out.x)*(1-form)+(corners[i].x-raw.x)*form,
+  y:ny+(p.y-out.y)*(1-form)+(corners[i].y-raw.y)*form
+ }));
  s.quadRaw=copy();s.quadTime=time;
+ // Ignore sub-pixel drift near rest. Sustained motion exits the deadband.
+ const adjustment=Math.max(...next.map((p,i)=>Math.hypot(p.x-s.quad[i].x,p.y-s.quad[i].y)));
+ const floor=Math.max(.12,Math.min(.48,span*.0027));
+ if(adjustment>floor||centerMove>.1||shapeMotion>.1)s.quad=next;
  return s.quad;
 }
 function resetTracking(s){
@@ -163,19 +178,19 @@ class StampSession extends WebARSession{
    if(match)tracking(s,match,this,now);
    else {
     s.good=0;
-    if(s.quad&&now-(s.last||s.quadTime)>245)resetTracking(s);
+    if(s.quad&&now-(s.last||s.quadTime)>305)resetTracking(s);
    }
-   if(now-s.retained>245&&s.group.visible)resetTracking(s);
+   if(now-s.retained>305&&s.group.visible)resetTracking(s);
   }
   this.tracked=[...specs.values()].some(s=>s.group.visible);
   this.presentFrame();
   status.textContent=this.tracked?'แตะตัวละครเพื่อไปยัง Mushroom Studio':'เล็งกล้องไปที่ภาพตรา';
  }
  update(now){
-  for(const s of specs.values())if(s.group.visible&&now-s.retained>270)resetTracking(s);
+  for(const s of specs.values())if(s.group.visible&&now-s.retained>330)resetTracking(s);
  }
  stop(){
-  super.stop();this.lastMarkerSignal=0;this.lastDetectorReset=0;
+  super.stop();document.documentElement.classList.remove('fhy-live');this.lastMarkerSignal=0;this.lastDetectorReset=0;
   for(const s of specs.values()){resetTracking(s);s.retained=0;s.seen=0;s.playAt=null;setAction(s,false);}
  }
 }
@@ -195,7 +210,7 @@ if(preview){
   await Promise.all([loadModels(),ar.ready]);$('start').disabled=false;status.textContent='เปิดกล้องแล้วเล็งให้เห็นตราทั้งสองใบ';
  }catch(e){status.textContent=e.message;throw e;}
  $('start').onclick=()=>ar.start('camera');
- window.addEventListener('fhy-camera-frame',()=>guide.hidden=true);
+ window.addEventListener('fhy-camera-frame',()=>{guide.hidden=true;document.documentElement.classList.add('fhy-live');window.fhyCapture?.reveal();});
  const ray=new T.Raycaster(),pickCamera=new T.PerspectiveCamera(),screen=new T.Vector2();
  renderer.domElement.addEventListener('click',e=>{
   if(!ar.active)return;
@@ -229,4 +244,5 @@ let last=performance.now();renderer.setAnimationLoop(t=>{
   s.mixer?.update(dt);
  }
  if(preview)orbit.update();renderer.render(scene,camera);
+ if(!preview)window.fhyCapture?.frame(ar,renderer,t);
 });

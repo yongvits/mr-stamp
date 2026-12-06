@@ -26,9 +26,11 @@ jobs:
           unzip -q MR-Stamp-WebAR.zip 'web/*' -d build
           mkdir _site
           cp -a build/web/. _site/
-          cp v2/stamp.js v2/stamp-alignment.js _site/
+          cp v2/stamp.js v2/stamp-alignment.js v2/ar-capture.js v2/ar-capture.css _site/
           sed -i "s/stamp.js\"/stamp.js?v=${GITHUB_SHA:0:7}\"/" _site/index.html _site/preview.html
           sed -i "s/stamp.css\"/stamp.css?v=${GITHUB_SHA:0:7}\"/" _site/index.html _site/preview.html
+          sed -i "s|<body data-mode=\"ar\">|<link rel=\"stylesheet\" href=\"ar-capture.css?v=${GITHUB_SHA:0:7}\"><body data-mode=\"ar\">|; s|<script type=\"module\"|<script src=\"ar-capture.js?v=${GITHUB_SHA:0:7}\"></script><script type=\"module\"|" _site/index.html
+          grep -q 'ar-capture.js?v=' _site/index.html
           cat >> _site/stamp.css <<'CSS'
 
           /* Scanner guide: show the stamp itself, without either card frame. */
