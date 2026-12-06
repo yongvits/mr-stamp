@@ -3,7 +3,6 @@ import {GLTFLoader} from './vendor/GLTFLoader.js';
 import {OrbitControls} from './vendor/OrbitControls.js';
 import {WebARSession} from './series-session.js';
 import {PoseFilter} from './pose-filter.js';
-import {planeLockProjection} from './plane-lock.js';
 import {poseFromH,homography} from './tracker-math.js';
 import {stampAlignment} from './stamp-alignment.js';
 
@@ -34,6 +33,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
 renderer.outputColorSpace=T.SRGBColorSpace;
 host.append(renderer.domElement);
 const orbit=new OrbitControls(camera,renderer.domElement);orbit.enabled=preview;orbit.enableDamping=true;orbit.enablePan=preview;
+const requestedFPS=new URLSearchParams(location.search).get('fps')==='60'?60:30;
 const specs=new Map(),load=new GLTFLoader();
 for(const spec of catalog){
  const group=new T.Group();group.visible=false;scene.add(group);
@@ -112,27 +112,27 @@ function resetTracking(s){
  s.group.visible=false;s.good=0;s.last=0;s.corners=null;s.quad=null;s.quadRaw=null;s.quadTime=0;s.filter.reset();
 }
 function tracking(s,r,session,now){
- const {capture,baseProjection}=session;
+ const {capture}=session;
  const corners=stableCorners(s,r.corners,r.time??now,r.confidence);
  if(!corners){s.good=0;return;}
  const H=homography([{x:0,y:0},{x:r.tw,y:0},{x:r.tw,y:r.th},{x:0,y:r.th}],corners);
- const pose=H&&poseFromH(H,r.tw,r.th,r.width,capture.width,capture.height);
+ const pose=H&&poseFromH(H,r.tw,r.th,r.width,capture.width,capture.height,camera.fov);
  if(!pose){s.good=0;return;}
  const {x,y,z,position:p}=pose;
  const raw=new T.Matrix4().set(x[0],y[0],z[0],p[0],x[1],y[1],z[1],p[1],x[2],y[2],z[2],p[2],0,0,0,1);
  if(!s.filter.push(raw,r.confidence)){s.good=0;return;}
  const dt=s.last?Math.max(.016,Math.min(.1,(now-s.last)/1000)):0;
- const m=s.filter.step(dt),proj=new T.Matrix4();
- if(!planeLockProjection(baseProjection,camera.matrixWorldInverse,m,r.width,r.th/r.tw,corners,capture.width,capture.height,proj)){s.good=0;return;}
+ const m=s.filter.step(dt);
+ if(!m){s.good=0;return;}
  s.good++;s.retained=now;s.last=now;
  const decisive=r.inliers>=15&&r.confidence>=.44;
  if(s.good<2&&!s.group.visible&&!decisive)return;
  // Keep full model depth so feet stay on the stamp and the body rises above it.
- // Keep one camera projection; apply each marker's correction on its own group.
- s.group.matrix.copy(baseProjection).invert().multiply(proj).multiply(m);
+ // Never apply a planar warp to the model; its pose is rigid.
+ s.group.matrix.copy(m);
  const justFound=!s.group.visible;
  s.group.matrixWorldNeedsUpdate=true;s.group.visible=true;s.corners=corners;
- s.pickWorld=m.clone();s.pickProjection=proj;
+ s.pickWorld=m.clone();s.pickProjection=camera.projectionMatrix.clone();
  if(justFound&&(!s.seen||now-s.seen>1050)){setAction(s,false);s.playAt=now+850;}
  s.seen=now;
 }
@@ -143,7 +143,7 @@ class StampSession extends WebARSession{
   this.raf=requestAnimationFrame(()=>this.tick());
   const now=performance.now();this.update(now);
   const v=this.video,c=this.capture;
-  if(this.busy||now-this.lastCapture<31||v.readyState<2||!v.videoWidth||!v.videoHeight||v.currentTime===this.lastVideo)return;
+  if(this.busy||now-this.lastCapture<(requestedFPS===60?14:30)||v.readyState<2||!v.videoWidth||!v.videoHeight||v.currentTime===this.lastVideo)return;
   this.lastVideo=v.currentTime;
   // The inherited 640×480 analysis cap shrank portrait feeds to 270px wide.
   // Keep the camera's real detail on small stamps; never upscale past source.
@@ -203,14 +203,54 @@ if(preview){
  for(const s of specs.values())s.group.matrixAutoUpdate=false;
  const dummy=new T.Group();
  ar=new StampSession({host,renderer,camera,controls:orbit,root:dummy,world:scene,target:catalog[0].target,series:catalog.map(q=>({id:q.id,url:q.target,physicalWidth:q.width})),onState:t=>{
-  if(t.startsWith('Preparing'))status.textContent='กำลังเปิดกล้อง…';
+  if(t.startsWith('Preparing'))status.textContent='';
   else if(/error|failed|denied|requires|unavailable/i.test(t))status.textContent=t;
- },onExit:()=>guide.hidden=false});
- try{
-  await Promise.all([loadModels(),ar.ready]);$('start').disabled=false;status.textContent='เปิดกล้องแล้วเล็งให้เห็นตราทั้งสองใบ';
- }catch(e){status.textContent=e.message;throw e;}
- $('start').onclick=()=>ar.start('camera');
+ },onExit:()=>{
+  guide.hidden=false;
+  $('start').disabled=false;
+  document.body.classList.add('needs-camera-tap');
+ }});
+ const ready=Promise.all([loadModels(),ar.ready]);
+ ready.catch(()=>{});
+ const start=$('start');let starting=false,closed=false,prepared=null;
+ const stopPrepared=()=>{prepared?.getTracks().forEach(t=>t.stop());prepared=null;};
+ window.addEventListener('pagehide',()=>{closed=true;stopPrepared();});
+ const activate=async(auto=false)=>{
+  if(starting||closed||ar.active)return;
+  starting=true;start.disabled=true;
+  document.body.classList.remove('needs-camera-tap','camera-problem');
+  try{
+   if(!isSecureContext||!navigator.mediaDevices?.getUserMedia)throw Error('Camera unavailable');
+   prepared=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:requestedFPS,max:requestedFPS}}});
+   if(closed||document.hidden)return;
+   await ready;
+   if(closed||document.hidden)return;
+   window.circusCameraWarmup={take:()=>{const stream=prepared;prepared=null;return stream;}};
+   await ar.start('camera');
+   if(!ar.active)throw Error('The camera did not start');
+  }catch(err){
+   if(closed)return;
+   document.body.classList.add('needs-camera-tap');
+   if(!auto){
+    document.body.classList.add('camera-problem');
+    status.textContent=err?.name==='NotAllowedError'?'อนุญาตใช้กล้องใน Safari แล้วลองอีกครั้ง':'เปิดกล้องไม่สำเร็จ ลองใหม่อีกครั้ง';
+   }
+  }finally{
+   delete window.circusCameraWarmup;stopPrepared();starting=false;start.disabled=false;
+   if(!closed&&!ar.active&&!document.hidden)document.body.classList.add('needs-camera-tap');
+  }
+ };
+ start.onclick=()=>activate(false);
  window.addEventListener('fhy-camera-frame',()=>{guide.hidden=true;document.documentElement.classList.add('fhy-live');window.fhyCapture?.reveal();});
+ // Let the alternating artwork paint before asking for the camera.
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!document.hidden)activate(true);}));
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){
+   if(!starting)stopPrepared();
+  }else if(!ar.active&&!starting&&!closed){
+   start.disabled=false;document.body.classList.add('needs-camera-tap');
+  }
+ });
  const ray=new T.Raycaster(),pickCamera=new T.PerspectiveCamera(),screen=new T.Vector2();
  renderer.domElement.addEventListener('click',e=>{
   if(!ar.active)return;

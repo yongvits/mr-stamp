@@ -19,3 +19,10 @@
 .fhy-fps[hidden]{display:none!important}
 .fhy-fps{position:fixed;z-index:11;left:12px;top:calc(env(safe-area-inset-top,0px) + 54px);padding:7px 10px;border-radius:8px;background:#151619de;color:#fff;pointer-events:none;white-space:pre-wrap;font:500 12px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 
+
+/* Before access show only the two alternating targets. After access there is
+   no scanner chrome; the capture dock is brought up by touching the view. */
+[data-mode="ar"] #guide > header,[data-mode="ar"] #guide > h1,
+[data-mode="ar"]:not(.camera-problem) #state,
+[data-mode="ar"]:not(.needs-camera-tap) #start { display:none }
+[data-mode="ar"] #guide #start { margin-top:.55rem }

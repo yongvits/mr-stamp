@@ -24,11 +24,11 @@ function framePyramid(a,w,h){
 function seed(frame,corners){
  const {width,height,src}=frame,G=homography(unit,corners);
  if(!G||Math.abs(area(corners))<280)return [];
- const a=src.data,pts=[],span=Math.sqrt(Math.abs(area(corners))),radius=Math.max(1,Math.min(4,Math.floor(span*.060)));
+ const a=src.data,pts=[],span=Math.sqrt(Math.abs(area(corners))),radius=Math.max(1,Math.min(4,Math.floor(span*.052))),grid=span>=115?10:8;
  const accept=(x,y)=>x>8&&x<width-9&&y>8&&y<height-9;
- for(let iy=1;iy<=7;iy++)for(let ix=1;ix<=7;ix++){
-  if(Math.hypot(ix/8-.5,iy/8-.5)>.47)continue;
-  const p=projectPoint(G,ix/8,iy/8);
+ for(let iy=1;iy<grid;iy++)for(let ix=1;ix<grid;ix++){
+  if(Math.hypot(ix/grid-.5,iy/grid-.5)>.47)continue;
+  const p=projectPoint(G,ix/grid,iy/grid);
   let best=0,fi=null;
   for(let oy=-radius;oy<=radius;oy+=2)for(let ox=-radius;ox<=radius;ox+=2){
    const x=Math.round(p.x)+ox,y=Math.round(p.y)+oy;
@@ -57,9 +57,12 @@ function follow(prev,cur,lock){
   if(!yes[i]||!backYes[i]||Math.hypot(back[2*i]-x[2*i],back[2*i+1]-x[2*i+1])>1.25)continue;
   const p={x:y[2*i],y:y[2*i+1]};
   if(p.x<8||p.x>=cur.width-8||p.y<8||p.y>=cur.height-8)continue;
-  from.push(old[i]);to.push(p);
+  from.push(old[i]);to.push({...p,ref:old[i].ref});
  }
  if(from.length<10)return null;
+ // Each tracked point carries its immutable position on the original
+ // keyframe. Fit from that keyframe to current observations, not by repeatedly
+ // transforming the previous frame's corner coordinates.
  const H=new J.matrix_t(3,3,J.F32_t|J.C1_t),mask=new J.matrix_t(from.length,1,J.U8_t|J.C1_t),kernel=new J.motion_model.homography2d();
  if(!J.motion_estimator.ransac(new J.ransac_params_t(4,1.45,.45,.995),kernel,from,to,from.length,H,mask,90))return null;
  const inFrom=[],inTo=[];
@@ -68,8 +71,35 @@ function follow(prev,cur,lock){
  const spread=(ps,k)=>Math.max(...ps.map(p=>p[k]))-Math.min(...ps.map(p=>p[k]));
  const spreadRatio=spread(inFrom,'x')*spread(inFrom,'y')/(spread(lock.q,'x')*spread(lock.q,'y'));
  if(spreadRatio<.15)return null;
- kernel.run(inFrom,inTo,H,inTo.length);
- const g=Array.from(H.data).slice(0,9),q=lock.q.map(p=>projectPoint(g,p.x,p.y));
+ // Require points from at least three regions of the marker, so an
+ // occluded sliver cannot define the pose of the entire stamp.
+ const quadrants=new Set();
+ for(const p of inTo){
+  const uv=projectPoint(lock.refToUnit,p.ref.x,p.ref.y);
+  quadrants.add(Number(uv.x>=.5)+2*Number(uv.y>=.5));
+ }
+ if(quadrants.size<3)return null;
+ if(kernel.run(inFrom,inTo,H,inTo.length)<1)return null;
+ const relativeMatrix=Array.from(H.data).slice(0,9),relative=lock.q.map(p=>projectPoint(relativeMatrix,p.x,p.y));
+ const reference=inTo.map(p=>p.ref);
+ // Fit from the original plane using adjacent-frame consensus to reject
+ // bad optical flow first. If a subset has drifted in the reference,
+ // reject it before fitting again instead of extrapolating from bad points.
+ if(kernel.run(reference,inTo,H,inTo.length)<1)return null;
+ let g=Array.from(H.data).slice(0,9);
+ const clean=inTo.filter(p=>xx(p,projectPoint(g,p.ref.x,p.ref.y))<1.5);
+ if(clean.length>=10&&clean.length<inTo.length&&kernel.run(clean.map(p=>p.ref),clean,H,clean.length)>0)g=Array.from(H.data).slice(0,9);
+ let q=lock.refQ.map(p=>projectPoint(g,p.x,p.y));
+ const diff=Math.max(...q.map((p,i)=>xx(p,relative[i])));
+ if(!Number.isFinite(diff)||diff>3.2){
+  // Refine the point set at the next independent scan, but avoid a
+  // visible model jump if the fit disagrees with adjacent-frame motion.
+  q=relative;
+  q=q.map(p=>({x:p.x,y:p.y}));
+  return hull(q)&&area(q)/area(lock.q)>.74&&area(q)/area(lock.q)<1.32&&
+   Math.max(...q.map((p,i)=>xx(p,lock.q[i])))/Math.sqrt(area(lock.q))<=.29
+   ? {q,pts:inTo,inliers:inTo.length,recheck:true}:null;
+ }
  const ar=area(q)/area(lock.q);
  if(!q.every(p=>Number.isFinite(p.x+p.y))||!hull(q)||ar<.74||ar>1.32)return null;
  const normalizedStep=Math.max(...q.map((p,i)=>xx(p,lock.q[i])))/Math.sqrt(area(lock.q));
@@ -77,33 +107,63 @@ function follow(prev,cur,lock){
  if(q.every(p=>p.x<1)||q.every(p=>p.y<1)||q.every(p=>p.x>=cur.width)||q.every(p=>p.y>=cur.height))return null;
  return {q,pts:inTo,inliers:inTo.length};
 }
-export class MarkerBridge {
- constructor(){this.reset();}
- reset(){this.locks=new Map();this.prev=null;this.last=0;}
- process(pixels,w,h,t,matches){
-  if(t-this.last>210||this.inputW!==w||this.inputH!==h)this.reset();
-  this.last=t;this.inputW=w;this.inputH=h;
-  if(!matches.length&&!this.locks.size){this.prev=null;return matches;}
-  const cur=framePyramid(pixels,w,h),out=new Map(matches.map(x=>[x.targetId,x]));
-  if(this.prev){
-   for(const [id,l] of this.locks){
-    if(out.has(id))continue;
-    const hint=follow(this.prev,cur,l);
-    if(!hint||t-l.confirmed>850){this.locks.delete(id);continue;}
-    const corners=normalized(hint.q,1/cur.px,1/cur.py);
-    const {width,tw,th}=l.target;
-    const H=homography([{x:0,y:0},{x:tw,y:0},{x:tw,y:th},{x:0,y:th}],corners);
-    if(!H){this.locks.delete(id);continue;}
-    l.q=hint.q;l.pts=hint.pts;
-    out.set(id,{targetId:id,width,tw,th,H,corners,inliers:hint.inliers,confidence:.39,mode:'CONTINUITY'});
+const unitToPixel=(target,q)=>homography([{x:0,y:0},{x:target.tw,y:0},{x:target.tw,y:target.th},{x:0,y:target.th}],q);
+const REFRESH_MS=220, SEARCH_MS=100, VALIDATION_MS=1450;
+export class PlanarAnchor {
+ constructor(detect,count){this.detect=detect;this.count=count;this.reset();}
+ reset(){this.locks=new Map();this.prev=null;this.dim='';this.lastFrame=-Infinity;this.scan=-Infinity;}
+ step(pixels,w,h,t){
+  const dim=w+'x'+h;
+  if(dim!==this.dim||t-this.lastFrame>210){this.reset();this.dim=dim;}
+  this.lastFrame=t;
+  const cur=framePyramid(pixels,w,h), advanced=new Map();
+  if(this.prev)for(const [id,state] of this.locks){
+   if(t-state.confirmed>VALIDATION_MS)continue;
+   const hint=follow(this.prev,cur,state);
+   if(hint)advanced.set(id,{...state,...hint});
+  }
+  const lost=advanced.size<this.locks.size;
+  const elapsed=t-this.scan;
+  if(lost || elapsed >= (advanced.size===this.count && [...advanced.values()].every(x=>x.pts.length>=26&&!x.recheck) ? REFRESH_MS : SEARCH_MS)){
+   this.scan=t;
+   for(const m of this.detect(pixels,w,h,t)){
+    if(m.inliers<10||m.confidence<.28)continue;
+    const raw=normalized(m.corners,cur.px,cur.py);
+    if(!hull(raw)||area(raw)<280)continue;
+    const old=advanced.get(m.targetId);
+    if(old){
+     const err=Math.max(...raw.map((p,i)=>xx(p,old.q[i])))/Math.sqrt(area(old.q));
+     if(err>.12 && (m.inliers<17||m.confidence<.46))continue;
+     old.confirmed=t;
+     if(old.pts.length<34||err>.016||old.recheck){
+      // Verify/replenish corners periodically against the known artwork. Quiet
+      // detections don't move good anchors; larger, reliable corrections are
+      // blended and force a fresh feature set on the same reference plane.
+      const k=err>.044?.63:err>.016?.30:0;
+      const q=raw.map((p,i)=>({x:old.q[i].x+(p.x-old.q[i].x)*k,y:old.q[i].y+(p.y-old.q[i].y)*k}));
+      const nowToRef=homography(q,old.refQ);
+      if(nowToRef){
+       const fresh=seed(cur,q).map(p=>({...p,ref:projectPoint(nowToRef,p.x,p.y)})).filter(p=>Number.isFinite(p.ref.x+p.ref.y));
+       if(fresh.length>Math.max(12,old.pts.length*.73)){
+        old.q=q;old.pts=fresh;old.inliers=fresh.length;old.recheck=false;
+       }
+      }
+     }
+     continue;
+    }
+    const refToUnit=homography(raw,unit),pts=seed(cur,raw).map(p=>({...p,ref:{x:p.x,y:p.y}}));
+    if(!refToUnit||pts.length<10)continue;
+    advanced.set(m.targetId,{q:raw,refQ:raw,refToUnit,pts,confirmed:t,target:m,inliers:pts.length,raw:true});
    }
   }
-  for(const m of matches){
-   if(m.inliers<10||m.confidence<.28)continue;
-   const q=normalized(m.corners,cur.px,cur.py),pts=seed(cur,q);
-   if(pts.length>=10)this.locks.set(m.targetId,{q,pts,confirmed:t,target:m});
+  this.prev=cur;this.locks=advanced;
+  const out=[];
+  for(const [id,l] of advanced){
+   const {width,tw,th,confidence}=l.target,corners=normalized(l.q,1/cur.px,1/cur.py);
+   const H=unitToPixel(l.target,corners);
+   if(H)out.push({targetId:id,width,tw,th,H,corners,points:normalized(l.pts,1/cur.px,1/cur.py),inliers:l.inliers||l.pts.length,confidence:l.raw?confidence:Math.min(.76,.39+.011*l.inliers),mode:l.raw?'DETECT':'FLOW'});
+   l.raw=false;
   }
-  this.prev=cur;
-  return [...out.values()];
+  return out;
  }
 }

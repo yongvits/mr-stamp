@@ -4,7 +4,7 @@
   const host = document.getElementById('view');
   const fast = new URLSearchParams(location.search).get('fps')==='60';
   const targetFPS=fast?60:30;
-  if(fast){
+  if(fast && new URLSearchParams(location.search).get('stats')==='1'){
     const panel=document.createElement('output');
     panel.className='fhy-fps';panel.hidden=true;
     panel.setAttribute('aria-label','Frame rate diagnostics');
