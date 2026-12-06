@@ -4,13 +4,32 @@ import {OrbitControls} from './vendor/OrbitControls.js';
 import {WebARSession} from './series-session.js';
 import {PoseFilter} from './pose-filter.js';
 import {planeLockProjection} from './plane-lock.js';
-import {poseFromH} from './tracker-math.js';
+import {poseFromH,homography} from './tracker-math.js';
 import {stampAlignment} from './stamp-alignment.js';
 
 const $=id=>document.getElementById(id), host=$('view'),guide=$('guide'),status=$('state');
 const catalog=await fetch('./catalog.json').then(r=>{if(!r.ok)throw Error('Catalog unavailable');return r.json()});
 const preview=document.body.dataset.mode==='preview',scene=new T.Scene(),camera=new T.PerspectiveCamera(42,1,.001,100);
-const renderer=new T.WebGLRenderer({alpha:!preview,antialias:true});
+if(!preview){
+ const guides=catalog.map(spec=>{
+  const img=$('targets').querySelector('[data-for="'+spec.id+'"]');
+  img.src=spec.target;img.style.width='100%';return img;
+ });
+ let guideIndex=0;
+ const cycleGuide=()=>guides.forEach((img,i)=>{
+  img.hidden=i!==guideIndex;img.style.display=i===guideIndex?'block':'none';
+ });
+ cycleGuide();
+ const guideTimer=setInterval(()=>{if(guide.hidden)return;guideIndex=(guideIndex+1)%guides.length;cycleGuide();},2200);
+ window.addEventListener('pagehide',()=>clearInterval(guideTimer),{once:true});
+}
+let renderer;
+try{renderer=new T.WebGLRenderer({alpha:!preview,antialias:true});}
+catch{
+ const msg='เบราว์เซอร์นี้เปิดภาพ 3D ไม่ได้ ลองเปิดใน Safari หรือ Chrome';
+ (preview?$('name'):status).textContent=msg;
+ throw Error('WebGL unavailable');
+}
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
 renderer.outputColorSpace=T.SRGBColorSpace;
 host.append(renderer.domElement);
@@ -52,25 +71,53 @@ function choose(id){
  camera.position.copy(ctr).add(new T.Vector3(r*.55,r*.25,r*2.25));orbit.target.copy(ctr);
  camera.near=r*.015;camera.far=r*80;camera.updateProjectionMatrix();orbit.update();
 }
+// Fit to a stable quadrilateral. Using raw corners here used to put
+// frame-to-frame noise back on top of the already filtered 3D pose.
+function stableCorners(s, corners, time, confidence) {
+ if(corners?.length!==4||corners.some(p=>!Number.isFinite(p.x+p.y)))return null;
+ const copy=()=>corners.map(p=>({...p}));
+ if(!s.quad||time-s.quadTime>320){s.quad=copy();s.quadRaw=copy();s.quadTime=time;return s.quad;}
+ const dt=Math.max(.016,Math.min(.12,(time-s.quadTime)/1000));
+ const span=Math.max(12,Math.sqrt(Math.abs(corners.reduce((sum,p,i)=>{
+  const q=corners[(i+1)%4];return sum+p.x*q.y-p.y*q.x;
+ },0))/2));
+ const delta=corners.map((p,i)=>[p.x-s.quadRaw[i].x,p.y-s.quadRaw[i].y]);
+ const mags=delta.map(([x,y])=>Math.hypot(x,y)/span).sort((a,b)=>a-b);
+ // A single corner can jump on a round logo while the other three hold.
+ if(mags[3]>.075&&mags[3]>3.2*Math.max(.006,mags[2]))return null;
+ const deltaCenter=Math.hypot(...[0,1].map(axis=>delta.reduce((a,v)=>a+v[axis],0)/4))/span;
+ const move=Math.min(1,Math.max(0,(Math.max(deltaCenter,(mags[1]+mags[2])*.45)-.018)/.052));
+ const tau=(.139+.042*(1-confidence))*(1-move)+.026*move;
+ const alpha=1-Math.exp(-dt/tau);
+ s.quad=s.quad.map((p,i)=>({x:p.x+(corners[i].x-p.x)*alpha,y:p.y+(corners[i].y-p.y)*alpha}));
+ s.quadRaw=copy();s.quadTime=time;
+ return s.quad;
+}
+function resetTracking(s){
+ s.group.visible=false;s.good=0;s.last=0;s.corners=null;s.quad=null;s.quadRaw=null;s.quadTime=0;s.filter.reset();
+}
 function tracking(s,r,session,now){
  const {capture,baseProjection}=session;
- const pose=poseFromH(r.H,r.tw,r.th,r.width,capture.width,capture.height);
+ const corners=stableCorners(s,r.corners,r.time??now,r.confidence);
+ if(!corners){s.good=0;return;}
+ const H=homography([{x:0,y:0},{x:r.tw,y:0},{x:r.tw,y:r.th},{x:0,y:r.th}],corners);
+ const pose=H&&poseFromH(H,r.tw,r.th,r.width,capture.width,capture.height);
  if(!pose){s.good=0;return;}
  const {x,y,z,position:p}=pose;
  const raw=new T.Matrix4().set(x[0],y[0],z[0],p[0],x[1],y[1],z[1],p[1],x[2],y[2],z[2],p[2],0,0,0,1);
  if(!s.filter.push(raw,r.confidence)){s.good=0;return;}
  const dt=s.last?Math.max(.016,Math.min(.1,(now-s.last)/1000)):0;
  const m=s.filter.step(dt),proj=new T.Matrix4();
- if(!planeLockProjection(baseProjection,camera.matrixWorldInverse,m,r.width,r.th/r.tw,r.corners,capture.width,capture.height,proj)){s.good=0;return;}
+ if(!planeLockProjection(baseProjection,camera.matrixWorldInverse,m,r.width,r.th/r.tw,corners,capture.width,capture.height,proj)){s.good=0;return;}
  s.good++;s.retained=now;s.last=now;
  if(s.good<2&&!s.group.visible)return;
  // Keep full model depth so feet stay on the stamp and the body rises above it.
  // Keep one camera projection; apply each marker's correction on its own group.
  s.group.matrix.copy(baseProjection).invert().multiply(proj).multiply(m);
  const justFound=!s.group.visible;
- s.group.matrixWorldNeedsUpdate=true;s.group.visible=true;s.corners=r.corners;
+ s.group.matrixWorldNeedsUpdate=true;s.group.visible=true;s.corners=corners;
  s.pickWorld=m.clone();s.pickProjection=proj;
- if(justFound){setAction(s,false);s.playAt=now+850;}
+ if(justFound&&(!s.seen||now-s.seen>1050)){setAction(s,false);s.playAt=now+850;}
  s.seen=now;
 }
 class StampSession extends WebARSession{
@@ -82,18 +129,18 @@ class StampSession extends WebARSession{
    const match=matching.get(id);
    if(match)tracking(s,match,this,now);
    else s.good=0;
-   if(now-s.retained>160&&s.group.visible){s.group.visible=false;s.filter.reset();s.last=0;s.corners=null;}
+   if(now-s.retained>245&&s.group.visible)resetTracking(s);
   }
   this.tracked=[...specs.values()].some(s=>s.group.visible);
   this.presentFrame();
   status.textContent=this.tracked?'แตะตัวละครเพื่อไปยัง Mushroom Studio':'เล็งกล้องไปที่ภาพตรา';
  }
  update(now){
-  for(const s of specs.values())if(s.group.visible&&now-s.retained>220){s.group.visible=false;s.filter.reset();s.last=0;s.good=0;s.corners=null;}
+  for(const s of specs.values())if(s.group.visible&&now-s.retained>270)resetTracking(s);
  }
  stop(){
   super.stop();
-  for(const s of specs.values()){s.group.visible=false;s.good=0;s.last=0;s.retained=0;s.corners=null;s.filter.reset();setAction(s,false);}
+  for(const s of specs.values()){resetTracking(s);s.retained=0;s.seen=0;s.playAt=null;setAction(s,false);}
  }
 }
 if(preview){
@@ -103,7 +150,6 @@ if(preview){
  $('idle').onclick=()=>setAction(chosen,false);$('action').onclick=()=>setAction(chosen,true);
 }else{
  for(const s of specs.values())s.group.matrixAutoUpdate=false;
- for(const spec of catalog)$('targets').querySelector('[data-for="'+spec.id+'"]').src=spec.target;
  const dummy=new T.Group();
  ar=new StampSession({host,renderer,camera,controls:orbit,root:dummy,world:scene,target:catalog[0].target,series:catalog.map(q=>({id:q.id,url:q.target,physicalWidth:q.width})),onState:t=>{
   if(t.startsWith('Preparing'))status.textContent='กำลังเปิดกล้อง…';
