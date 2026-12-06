@@ -110,7 +110,8 @@ function tracking(s,r,session,now){
  const m=s.filter.step(dt),proj=new T.Matrix4();
  if(!planeLockProjection(baseProjection,camera.matrixWorldInverse,m,r.width,r.th/r.tw,corners,capture.width,capture.height,proj)){s.good=0;return;}
  s.good++;s.retained=now;s.last=now;
- if(s.good<2&&!s.group.visible)return;
+ const decisive=r.inliers>=15&&r.confidence>=.44;
+ if(s.good<2&&!s.group.visible&&!decisive)return;
  // Keep full model depth so feet stay on the stamp and the body rises above it.
  // Keep one camera projection; apply each marker's correction on its own group.
  s.group.matrix.copy(baseProjection).invert().multiply(proj).multiply(m);
@@ -121,14 +122,49 @@ function tracking(s,r,session,now){
  s.seen=now;
 }
 class StampSession extends WebARSession{
+ tick(){
+  if(this.mode!=='camera')return super.tick();
+  if(!this.active)return;
+  this.raf=requestAnimationFrame(()=>this.tick());
+  const now=performance.now();this.update(now);
+  const v=this.video,c=this.capture;
+  if(this.busy||now-this.lastCapture<31||v.readyState<2||!v.videoWidth||!v.videoHeight||v.currentTime===this.lastVideo)return;
+  this.lastVideo=v.currentTime;
+  // The inherited 640×480 analysis cap shrank portrait feeds to 270px wide.
+  // Keep the camera's real detail on small stamps; never upscale past source.
+  const factor=Math.min(1,1280/Math.max(v.videoWidth,v.videoHeight),960/Math.min(v.videoWidth,v.videoHeight));
+  const fw=Math.max(1,Math.round(v.videoWidth*factor)),fh=Math.max(1,Math.round(v.videoHeight*factor));
+  if(c.width!==fw||c.height!==fh){
+   c.width=fw;c.height=fh;this.layoutKey='';
+   if(this.fhyHasCameraFrame)for(const s of specs.values())resetTracking(s);
+   this.layout();
+  }
+  if(this.snapshot.width!==fw||this.snapshot.height!==fh){this.snapshot.width=fw;this.snapshot.height=fh;}
+  this.sc.drawImage(v,0,0,fw,fh);this.cc.drawImage(this.snapshot,0,0,fw,fh);
+  if(!this.fhyHasCameraFrame){this.presentFrame();window.dispatchEvent(new Event('fhy-camera-frame'));}
+  const pixels=this.cc.getImageData(0,0,fw,fh);
+  this.lastCapture=now;this.busy=true;this.pending=++this.sequence;
+  this.worker.postMessage({type:'frame',id:this.pending,time:now,width:fw,height:fh,buffer:pixels.data.buffer},[pixels.data.buffer]);
+ }
  result(r){
   if(!this.active||this.pending!==r.id)return;
   this.busy=false;this.layout();camera.updateMatrixWorld(true);
   const now=performance.now(),matching=new Map((r.matches??[]).map(m=>[m.targetId,m]));
+  // Recover the detector after a prolonged complete loss, without interrupting
+  // a surviving marker when only its neighbor goes out of view.
+  if(matching.size)this.lastMarkerSignal=now;
+  else if(now-(this.lastMarkerSignal||this.started)>850&&now-(this.lastDetectorReset||this.started)>850){
+   this.lastDetectorReset=now;
+   for(const s of specs.values())resetTracking(s);
+   this.worker.postMessage({type:'reset'});
+  }
   for(const [id,s] of specs){
    const match=matching.get(id);
    if(match)tracking(s,match,this,now);
-   else s.good=0;
+   else {
+    s.good=0;
+    if(s.quad&&now-(s.last||s.quadTime)>245)resetTracking(s);
+   }
    if(now-s.retained>245&&s.group.visible)resetTracking(s);
   }
   this.tracked=[...specs.values()].some(s=>s.group.visible);
@@ -139,7 +175,7 @@ class StampSession extends WebARSession{
   for(const s of specs.values())if(s.group.visible&&now-s.retained>270)resetTracking(s);
  }
  stop(){
-  super.stop();
+  super.stop();this.lastMarkerSignal=0;this.lastDetectorReset=0;
   for(const s of specs.values()){resetTracking(s);s.retained=0;s.seen=0;s.playAt=null;setAction(s,false);}
  }
 }
