@@ -26,6 +26,7 @@ jobs:
           mkdir _site
           cp -a build/web/. _site/
           cp v2/stamp.js v2/stamp-alignment.js _site/
+          sed -i "s/stamp.js\"/stamp.js?v=${GITHUB_SHA:0:7}\"/" _site/index.html _site/preview.html
           test -s _site/index.html
           test -s _site/preview.html
           test -s _site/assets/cat.glb
