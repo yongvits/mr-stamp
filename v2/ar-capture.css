@@ -26,3 +26,14 @@
 [data-mode="ar"]:not(.camera-problem) #state,
 [data-mode="ar"]:not(.needs-camera-tap) #start { display:none }
 [data-mode="ar"] #guide #start { margin-top:.55rem }
+
+/* Each logo follows its own marker; capture controls stay tappable above it. */
+.mr-site-logo[hidden] { display:none }
+.mr-site-logo {
+ position:fixed; left:0; top:0; z-index:4; display:block;
+ width:46px; height:46px; border-radius:50%; background:#08090a;
+ overflow:hidden; pointer-events:auto; touch-action:manipulation;
+ -webkit-tap-highlight-color:transparent; box-shadow:0 1px 5px #0006;
+}
+.mr-site-logo img { display:block; width:100%; height:100%; object-fit:cover; pointer-events:none }
+.mr-site-logo:focus-visible { outline:2px solid white; outline-offset:2px }
