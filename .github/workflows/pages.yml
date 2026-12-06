@@ -2,7 +2,7 @@ name: Deploy MR Stamp WebAR
 on:
   push:
     branches: [main]
-    paths: [MR-Stamp-WebAR.zip, 'v2/**', 'design/**', .github/workflows/pages.yml]
+    paths: [MR-Stamp-WebAR.zip, 'v2/**', 'v7/**', 'design/**', .github/workflows/pages.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -71,6 +71,15 @@ jobs:
               assert html.count("</title>") == 1
               p.write_text(html.replace("</title>", "</title>" + meta, 1))
           PY
+          cp v7/marker-bridge.js v7/marker-input.js _site/
+          cp v7/series-worker-v7.js _site/series-worker.js
+          sed 's/window\.jsfeat=a/globalThis.jsfeat=a/' _site/vendor/jsfeat.js > _site/vendor/jsfeat-module.js
+          printf '\nexport default jsfeat;\n' >> _site/vendor/jsfeat-module.js
+          sed -i "s|./series-session.js'|./series-session.js?v=${GITHUB_SHA:0:7}'|" _site/stamp.js
+          sed -i "s|series-controller.js?v=3|series-controller.js?v=${GITHUB_SHA:0:7}|" _site/series-session.js
+          sed -i "s|series-worker.js?v=2|series-worker.js?v=${GITHUB_SHA:0:7}|" _site/series-controller.js
+          grep -q 'globalThis.jsfeat=a' _site/vendor/jsfeat-module.js
+          grep -q 'MarkerBridge' _site/series-worker.js
           test -s _site/index.html
           test -s _site/preview.html
           test -s _site/assets/cat.glb
