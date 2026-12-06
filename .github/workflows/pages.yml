@@ -27,6 +27,32 @@ jobs:
           cp -a build/web/. _site/
           cp v2/stamp.js v2/stamp-alignment.js _site/
           sed -i "s/stamp.js\"/stamp.js?v=${GITHUB_SHA:0:7}\"/" _site/index.html _site/preview.html
+          sed -i "s/stamp.css\"/stamp.css?v=${GITHUB_SHA:0:7}\"/" _site/index.html _site/preview.html
+          cat >> _site/stamp.css <<'CSS'
+
+          /* Scanner guide: show the stamp itself, without either card frame. */
+          [data-mode="ar"] #guide {
+            border: 0;
+            background: transparent;
+            box-shadow: none;
+            border-radius: 0;
+          }
+          [data-mode="ar"] #targets {
+            justify-content: center;
+            margin: .95rem 0 .8rem;
+          }
+          [data-mode="ar"] #targets img {
+            width: min(58vw, 13.5rem, 32svh) !important;
+            height: auto;
+            aspect-ratio: 1;
+            border: 0;
+            border-radius: 0;
+            background: transparent;
+            clip-path: circle(50% at 50% 50%);
+          }
+          [data-mode="ar"] #targets img[hidden] { display: none !important; }
+          CSS
+          grep -q 'clip-path: circle' _site/stamp.css
           test -s _site/index.html
           test -s _site/preview.html
           test -s _site/assets/cat.glb
