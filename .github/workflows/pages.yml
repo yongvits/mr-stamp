@@ -2,7 +2,7 @@ name: Deploy MR Stamp WebAR
 on:
   push:
     branches: [main]
-    paths: [MR-Stamp-WebAR.zip, 'v2/**', .github/workflows/pages.yml]
+    paths: [MR-Stamp-WebAR.zip, 'v2/**', 'design/**', .github/workflows/pages.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -56,6 +56,21 @@ jobs:
           [data-mode="ar"] #targets img[hidden] { display: none !important; }
           CSS
           grep -q 'clip-path: circle' _site/stamp.css
+          base64 --decode design/mr-apple-touch-icon.b64 > _site/apple-touch-icon.png
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, struct
+          icon = Path("_site/apple-touch-icon.png").read_bytes()
+          assert icon[:8] == b"\x89PNG\r\n\x1a\n"
+          assert struct.unpack(">II", icon[16:24]) == (180, 180)
+          revision = os.environ["GITHUB_SHA"][:7]
+          meta = f'<link rel="apple-touch-icon" sizes="180x180" href="/mr-stamp/apple-touch-icon.png?v={revision}"><meta name="apple-mobile-web-app-title" content="MR Stamp">'
+          for filename in ("index.html", "preview.html"):
+              p = Path("_site") / filename
+              html = p.read_text()
+              assert html.count("</title>") == 1
+              p.write_text(html.replace("</title>", "</title>" + meta, 1))
+          PY
           test -s _site/index.html
           test -s _site/preview.html
           test -s _site/assets/cat.glb
