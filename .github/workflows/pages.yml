@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
@@ -61,6 +62,8 @@ jobs:
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
+      - name: Allow the Pages artifact to become visible
+        run: sleep 10
       - name: Deploy Pages
         id: deployment
         uses: actions/deploy-pages@v4
