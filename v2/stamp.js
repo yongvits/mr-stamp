@@ -256,7 +256,8 @@ if(preview){
  ];
  for(const s of specs.values()){
   const row=document.createElement('div');row.className='mr-link-plane';row.hidden=true;
-  for(const badge of badges){
+  const badge=s.spec.id==='cat'?badges[0]:badges[1];
+  {
    const logo=document.createElement('a');
    logo.className='mr-site-logo';logo.href=badge.href;
    logo.target='_blank';logo.rel='noopener noreferrer';
@@ -268,9 +269,9 @@ if(preview){
  }
 }
 const linkPoint=new T.Vector3();
-const linkRect=[{x:0,y:0},{x:126,y:0},{x:126,y:48},{x:0,y:48}];
+const linkRect=[{x:0,y:0},{x:48,y:0},{x:48,y:48},{x:0,y:48}];
 function studioLinkTransform(s,rect){
- const w=s.spec.width,cx=w*.40, top=-w*(s.spec.size[1]/s.spec.size[0]*.5+.082),bot=top-w*.30;
+ const w=s.spec.width,cx=w*.15, top=-w*(s.spec.size[1]/s.spec.size[0]*.5+.082),bot=top-w*.30;
  const dst=[];
  for(const [x,y] of [[-cx,top],[cx,top],[cx,bot],[-cx,bot]]){
   const p=linkPoint.set(x,y,.004).applyMatrix4(s.group.matrix).project(camera);
