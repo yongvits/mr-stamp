@@ -33,7 +33,9 @@ renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
 renderer.outputColorSpace=T.SRGBColorSpace;
 host.append(renderer.domElement);
 const orbit=new OrbitControls(camera,renderer.domElement);orbit.enabled=preview;orbit.enableDamping=true;orbit.enablePan=preview;
-const requestedFPS=new URLSearchParams(location.search).get('fps')==='60'?60:30;
+const fpsPreference=new URLSearchParams(location.search).get('fps');
+const requestedFPS=fpsPreference==='60'?60:30; // preserve normal tracker workload
+const cameraFPS=fpsPreference==='30'?30:60; // prefer high-rate cameras without requiring 60 fps
 const specs=new Map(),load=new GLTFLoader();
 for(const spec of catalog){
  const group=new T.Group();group.visible=false;scene.add(group);
@@ -140,6 +142,7 @@ class StampSession extends WebARSession{
   if(this.mode!=='camera')return super.tick();
   if(!this.active)return;
   this.raf=requestAnimationFrame(()=>this.tick());
+  if(window.fhyCapture?.isFinalizing?.())return;
   const now=performance.now();this.update(now);
   const v=this.video,c=this.capture;
   if(this.busy||now-this.lastCapture<(requestedFPS===60?14:30)||v.readyState<2||!v.videoWidth||!v.videoHeight||v.currentTime===this.lastVideo)return;
@@ -220,7 +223,7 @@ if(preview){
   document.body.classList.remove('needs-camera-tap','camera-problem');
   try{
    if(!isSecureContext||!navigator.mediaDevices?.getUserMedia)throw Error('Camera unavailable');
-   prepared=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:requestedFPS,max:requestedFPS}}});
+   prepared=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:cameraFPS,max:cameraFPS}}});
    if(closed||document.hidden)return;
    await ready;
    if(closed||document.hidden)return;
@@ -300,6 +303,7 @@ function updateStudioLinks(){
 }
 let last=performance.now();renderer.setAnimationLoop(t=>{
  const dt=Math.min(.08,Math.max(0,(t-last)/1000));last=t;
+ if(!preview&&window.fhyCapture?.isFinalizing?.())return;
  for(const s of specs.values())if(s.group.visible){
   if(!preview&&s.playAt&&t>=s.playAt){s.playAt=null;setAction(s,true);}
   s.mixer?.update(dt);

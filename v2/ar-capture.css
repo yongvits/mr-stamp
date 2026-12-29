@@ -42,3 +42,5 @@
 }
 .mr-site-logo img { display:block; width:100%; height:100%; object-fit:cover; pointer-events:none }
 .mr-site-logo:focus-visible { outline:2px solid white; outline-offset:2px }
+.fhy-capture-result video{grid-column:1/-1;max-width:min(76vw,320px);max-height:48vh;justify-self:center;border-radius:12px;background:#000}
+.fhy-capture-result .fhy-download{grid-column:1/-1}
